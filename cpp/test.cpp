@@ -1,7 +1,51 @@
-#include <cassert>
-#include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include "mesh_frame.hpp"
-int main(){mesh::Frame f;f.sender=42;f.sequence=65535;f.type=3;f.length=3;f.payload[0]=1;f.payload[1]=2;f.payload[2]=255;
- std::uint8_t b[128]={0};std::size_t n=0;assert(mesh::encode(f,b,sizeof(b),n)&&n==13);
- mesh::Frame g;assert(mesh::decode(b,n,g));assert(g.sender==42&&g.sequence==65535&&g.length==3&&g.payload[2]==255);
- b[9]^=1;assert(!mesh::decode(b,n,g));assert(!mesh::encode(f,b,12,n));mesh::Frame bad;bad.length=97;assert(!mesh::encode(bad,b,sizeof(b),n));assert(!mesh::decode(b,9,g));}
+
+static void check(bool condition, const char* message) {
+    if (!condition) { std::cerr << "FAIL: " << message << "\n"; std::exit(1); }
+}
+
+int main() {
+    using namespace mesh;
+    const std::uint8_t vector[] = {'1','2','3','4','5','6','7','8','9'};
+    check(crc16(vector, sizeof(vector)) == 0x29B1u, "CRC-16/CCITT-FALSE reference vector");
+    check(crc16(nullptr, 1) == 0, "null CRC input rejected");
+
+    Frame frame;
+    frame.sender = 42; frame.sequence = 65535; frame.type = 3; frame.length = 3;
+    frame.payload[0] = 1; frame.payload[1] = 2; frame.payload[2] = 255;
+    std::uint8_t bytes[128] = {};
+    std::size_t written = 99;
+    check(encode(frame, bytes, sizeof(bytes), written) && written == 13, "encode valid frame");
+
+    Frame decoded;
+    check(decode(bytes, written, decoded), "decode valid frame");
+    check(decoded.sender == 42 && decoded.sequence == 65535 &&
+          decoded.length == 3 && decoded.payload[2] == 255, "round trip fields");
+
+    Frame unchanged; unchanged.sender = 99;
+    check(!decode(bytes, written - 1, unchanged) && unchanged.sender == 99, "truncation leaves output unchanged");
+    check(!decode(bytes, written + 1, unchanged), "trailing bytes rejected");
+    bytes[9] ^= 1;
+    check(!decode(bytes, written, unchanged), "corrupt CRC rejected");
+    check(!encode(frame, bytes, 12, written) && written == 0, "short output buffer rejected");
+    frame.sender = 0;
+    check(!encode(frame, bytes, sizeof(bytes), written), "zero sender rejected");
+    frame.sender = 42; frame.length = 97;
+    check(!encode(frame, bytes, sizeof(bytes), written), "oversized payload rejected");
+    check(!decode(nullptr, 0, unchanged), "null frame rejected");
+
+    SequenceWindow window;
+    check(window.observe(65534) == SequenceResult::New, "first sequence");
+    check(window.observe(65535) == SequenceResult::New, "next sequence");
+    check(window.observe(0) == SequenceResult::New, "sequence rollover");
+    check(window.observe(65535) == SequenceResult::Duplicate, "out-of-order duplicate");
+    check(window.observe(65533) == SequenceResult::New, "late packet within window");
+    check(window.observe(65533) == SequenceResult::Duplicate, "late duplicate");
+    check(window.observe(100) == SequenceResult::New, "forward jump");
+    check(window.observe(0) == SequenceResult::TooOld, "stale packet outside window");
+    window.reset();
+    check(window.observe(4) == SequenceResult::New, "window reset");
+    std::cout << "mesh tests passed\n";
+}
