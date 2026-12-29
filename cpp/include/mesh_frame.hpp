@@ -73,9 +73,9 @@ inline bool decode(const std::uint8_t* input, std::size_t size, Frame& output) {
     return true;
 }
 
-enum class SequenceResult { New, Duplicate, TooOld, Invalid };
+enum class SequenceResult { New, Duplicate, TooOld, Ambiguous, Invalid };
 
-// Per-peer 32-packet replay window. This is duplicate suppression, not authentication.
+// Per-peer 32-packet modular window. A half-range delta is ambiguous by definition.
 class SequenceWindow {
 public:
     SequenceWindow() : initialized_(false), newest_(0), bitmap_(0) {}
@@ -88,6 +88,7 @@ public:
             return SequenceResult::New;
         }
         const std::uint16_t forward = static_cast<std::uint16_t>(sequence - newest_);
+        if (forward == 0x8000u) return SequenceResult::Ambiguous;
         if (forward != 0 && forward < 0x8000u) {
             bitmap_ = forward >= 32u ? 1u : static_cast<std::uint32_t>((bitmap_ << forward) | 1u);
             newest_ = sequence;
